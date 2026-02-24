@@ -7,7 +7,6 @@
 
 import { ItemService, Item } from '../db/items';
 import { performOCR } from '../ocr';
-import { db } from '../db';
 
 const POLLING_INTERVAL_MS = 2000;
 const MAX_CONCURRENT_JOBS = 2;
@@ -69,8 +68,8 @@ export class QueueManager {
       // STATE MACHINE ROUTER
       switch (item.status) {
         case 'queued':
-          // Move directly to Resize. Gemini will handle text.
-          db.prepare('UPDATE items SET status = ? WHERE id = ?').run('processing_resize', item.id);
+          // Move directly to Resize. OpenAI will handle text.
+          ItemService.updateStatus(item.id, 'processing_resize');
           await this.handleResize(item);
           break;
         case 'ocr_complete':
@@ -100,7 +99,7 @@ export class QueueManager {
       throw new Error('Missing originalImagePath');
     }
     
-    db.prepare('UPDATE items SET status = ? WHERE id = ?').run('processing_ocr', item.id);
+    ItemService.updateStatus(item.id, 'processing_ocr');
 
     const result = await performOCR(item.originalImagePath);
     
@@ -117,7 +116,7 @@ export class QueueManager {
       throw new Error('Missing originalImagePath');
     }
 
-    db.prepare('UPDATE items SET status = ? WHERE id = ?').run('processing_resize', item.id);
+    ItemService.updateStatus(item.id, 'processing_resize');
     
     const { ImageProcessor } = await import('../processing/image-processor');
     const result = await ImageProcessor.process(item.id, item.originalImagePath);
@@ -139,7 +138,7 @@ export class QueueManager {
       throw new Error('Missing resizedImagePath');
     }
 
-    db.prepare('UPDATE items SET status = ? WHERE id = ?').run('processing_ai', item.id);
+    ItemService.updateStatus(item.id, 'processing_ai');
     
     const { analyzeImage } = await import('../ai');
 
@@ -161,6 +160,20 @@ export class QueueManager {
       collectorSignificance: metadata.collectorSignificance,
       valuation: metadata.valuation,
       
+      // Reseller Fields
+      ai_category: metadata.ai_category,
+      identification: metadata.identification,
+      estimated_value: metadata.valuation, // Map estimated_value to database valuation field for compatibility
+      liquidity_score: metadata.liquidity_score,
+      target_buy_price: metadata.target_buy_price,
+      ebay_title: metadata.ebay_title,
+      comp_search_keywords: JSON.stringify(metadata.comp_search_keywords),
+      visible_flaws: JSON.stringify(metadata.visible_flaws),
+      dealer_gut_check: metadata.dealer_gut_check,
+      research_pathways: JSON.stringify(metadata.research_pathways),
+      uncertain_fields: JSON.stringify(metadata.uncertain_fields),
+      item_specifics: JSON.stringify(metadata.item_specifics),
+
       // Metrics & Completion
       aiDurationMs,
       totalProcessingMs,

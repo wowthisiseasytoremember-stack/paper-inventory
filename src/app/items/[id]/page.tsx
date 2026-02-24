@@ -5,15 +5,12 @@ import { useParams, useRouter } from 'next/navigation';
 import { 
   ArrowLeft, 
   Calendar, 
-  Tag, 
   History, 
   Target, 
   FileText, 
   ShieldCheck,
   AlertCircle,
-  Clock,
   ExternalLink,
-  ChevronRight,
   RefreshCw,
   Copy,
   Check,
@@ -55,6 +52,21 @@ interface Item {
   errorMessage?: string;
   aiDurationMs?: number;
   totalProcessingMs?: number;
+  statusUpdatedAt?: string;
+  watchdogLockedAt?: string;
+  // New Reseller Fields
+  ai_category?: string;
+  identification?: string;
+  estimated_value?: string;
+  liquidity_score?: number;
+  target_buy_price?: string;
+  ebay_title?: string;
+  comp_search_keywords?: string[];
+  visible_flaws?: string[];
+  dealer_gut_check?: string;
+  research_pathways?: string[];
+  uncertain_fields?: string[];
+  item_specifics?: Record<string, string>;
 }
 
 export default function ItemDetail() {
@@ -65,6 +77,8 @@ export default function ItemDetail() {
   const [retrying, setRetrying] = useState(false);
   const [copied, setCopied] = useState(false);
   const [imageLoaded, setImageLoaded] = useState(false);
+  const [refinementNote, setRefinementNote] = useState('');
+  const [isUpdatingDecision, setIsUpdatingDecision] = useState(false);
 
   const fetchItem = async () => {
     try {
@@ -80,6 +94,25 @@ export default function ItemDetail() {
     }
   };
 
+  const updateDecision = async (decision: 'buy' | 'pass' | 'research' | 'none') => {
+    if (!item) return;
+    setIsUpdatingDecision(true);
+    try {
+      const res = await fetch(`/api/items/${id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ user_decision: decision })
+      });
+      if (!res.ok) throw new Error('Failed to update decision');
+      setItem({ ...item, user_decision: decision });
+      toast.success(`Decision set to ${decision.toUpperCase()}`);
+    } catch (err) {
+      toast.error('Failed to save decision');
+    } finally {
+      setIsUpdatingDecision(false);
+    }
+  };
+
   useEffect(() => {
     fetchItem();
     const interval = setInterval(() => {
@@ -89,6 +122,17 @@ export default function ItemDetail() {
     }, 3000);
     return () => clearInterval(interval);
   }, [id, item?.status]);
+
+  // Keyboard Navigation
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'ArrowLeft') {
+        router.push('/');
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [router]);
 
   const handleRetry = async () => {
     setRetrying(true);
@@ -111,30 +155,43 @@ export default function ItemDetail() {
     setTimeout(() => setCopied(false), 2000);
   };
 
-  const handleDeepDive = async () => {
+  const handleResetStalled = async () => {
     if (!item) return;
-    
-    // We use a custom toast ID so we can update it in-place since this takes ~20s
-    const toastId = toast.loading('Initiating Deep Dive...', {
-      description: 'Consulting high-end archival reasoning engine. This may take 15-30 seconds.'
+    const toastId = toast.loading('Resetting stalled job...', {
+      description: 'Re-queuing for fresh processing.'
     });
 
     try {
-      const res = await fetch(`/api/items/${item.id}/enrich`, { method: 'POST' });
+      const res = await fetch(`/api/items/${item.id}/reset`, { method: 'POST' });
       const data = await res.json();
-      
-      if (!res.ok) throw new Error(data.error || 'Deep Dive Failed');
-      
-      toast.success('Deep Dive Complete', { 
-        id: toastId,
-        description: 'New historical context and premium valuation unlocked.' 
-      });
-      fetchItem(); // Refresh UI with new massive Markdown blocks
+      if (!res.ok) throw new Error(data.error || 'Reset failed');
+      toast.success('Reset complete', { id: toastId });
+      fetchItem();
     } catch (err: any) {
-      toast.error('Neural Enrichment Failed', { 
-        id: toastId,
-        description: err.message 
-      });
+      toast.error('Reset failed', { id: toastId, description: err.message });
+    }
+  };
+
+  const statusToProgress = (status: string) => {
+    switch (status) {
+      case 'queued':
+        return { label: 'Queued', percent: 0 };
+      case 'processing_ocr':
+        return { label: 'OCR', percent: 20 };
+      case 'ocr_complete':
+        return { label: 'OCR Complete', percent: 35 };
+      case 'processing_resize':
+        return { label: 'Image Prep', percent: 50 };
+      case 'resize_complete':
+        return { label: 'AI Queued', percent: 65 };
+      case 'processing_ai':
+        return { label: 'AI Analysis', percent: 85 };
+      case 'complete':
+        return { label: 'Complete', percent: 100 };
+      case 'error':
+        return { label: 'Error', percent: 100 };
+      default:
+        return { label: status.replace(/_/g, ' '), percent: 0 };
     }
   };
 
@@ -175,6 +232,27 @@ export default function ItemDetail() {
   const isComplete = item.status === 'complete';
   const isError = item.status === 'error';
   const isProcessing = !isComplete && !isError;
+  const progress = statusToProgress(item.status);
+  const lastUpdateIso = item.statusUpdatedAt || item.watchdogLockedAt || item.createdAt;
+  const lastUpdateMs = new Date(lastUpdateIso).getTime();
+  const STALL_THRESHOLD_MS = 5 * 60 * 1000;
+  const isStalled = isProcessing && Date.now() - lastUpdateMs > STALL_THRESHOLD_MS;
+  const statusTimeline = [
+    { key: 'queued', label: 'Queued' },
+    { key: 'processing_resize', label: 'Image Prep' },
+    { key: 'processing_ai', label: 'AI Analysis' },
+    { key: 'complete', label: 'Complete' }
+  ];
+
+  const statusStep = (status: string) => {
+    if (status === 'queued') return 0;
+    if (['processing_ocr', 'ocr_complete', 'processing_resize', 'resize_complete'].includes(status)) return 1;
+    if (status === 'processing_ai') return 2;
+    if (status === 'complete') return 3;
+    return 0;
+  };
+
+  const currentStep = statusStep(item.status);
 
   return (
     <main className="min-h-screen bg-slate-950 text-slate-100 font-sans pb-32 overflow-x-hidden">
@@ -296,6 +374,126 @@ export default function ItemDetail() {
                </div>
             </motion.div>
 
+            {/* Reseller Valuation Dashboard */}
+            <AnimatePresence>
+              {isComplete && (item.identification || item.ebay_title) && (
+                <motion.div 
+                  initial={{ y: 20, opacity: 0 }}
+                  animate={{ y: 0, opacity: 1 }}
+                  className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4"
+                >
+                  <div className="glass rounded-[2rem] p-6 border border-emerald-500/20 bg-emerald-500/5 space-y-3">
+                    <h4 className="text-[10px] font-black text-emerald-500 uppercase tracking-widest flex items-center gap-2">
+                      <Search size={12} /> Identification
+                    </h4>
+                    <p className="text-xs font-bold text-slate-200 leading-tight">
+                      {item.identification || item.ebay_title}
+                    </p>
+                  </div>
+
+                  <div className="glass rounded-[2rem] p-6 border border-blue-500/20 bg-blue-500/5 space-y-3">
+                    <h4 className="text-[10px] font-black text-blue-500 uppercase tracking-widest flex items-center gap-2">
+                      <Sparkles size={12} /> Market Score
+                    </h4>
+                    <div className="space-y-1">
+                      <p className="text-[11px] font-black text-slate-200">
+                        {item.liquidity_score ? `${item.liquidity_score}/10 LIQUIDITY` : 'NO SCORE'}
+                      </p>
+                      <div className="h-1.5 w-full bg-slate-900 rounded-full overflow-hidden">
+                        <div 
+                          className="h-full bg-blue-500" 
+                          style={{ width: `${(item.liquidity_score || 0) * 10}%` }}
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="glass rounded-[2rem] p-6 border border-emerald-500/20 bg-emerald-500/5 space-y-3">
+                    <h4 className="text-[10px] font-black text-emerald-500 uppercase tracking-widest flex items-center gap-2">
+                      <DollarSign size={12} /> Buy Target
+                    </h4>
+                    <p className="text-lg font-black text-emerald-400 tracking-tighter">
+                      {item.target_buy_price || 'N/A'}
+                    </p>
+                  </div>
+
+                  <div className="glass rounded-[2rem] p-6 border border-orange-500/20 bg-orange-500/5 space-y-3">
+                    <h4 className="text-[10px] font-black text-orange-500 uppercase tracking-widest flex items-center gap-2">
+                      <AlertCircle size={12} /> Condition
+                    </h4>
+                    <ul className="space-y-1">
+                      {item.visible_flaws?.slice(0, 2).map((flaw, i) => (
+                        <li key={i} className="text-[9px] font-bold text-slate-300 truncate">
+                          • {flaw}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                </motion.div>
+              )}
+            </AnimatePresence>
+
+            {/* Refinement Loop */}
+            <AnimatePresence>
+              {isComplete && (
+                <motion.div 
+                  initial={{ y: 20, opacity: 0 }}
+                  animate={{ y: 0, opacity: 1 }}
+                  className="glass rounded-[2rem] p-6 border border-blue-500/20 bg-blue-950/10 space-y-4"
+                >
+                  <div className="flex items-center gap-2">
+                    <Sparkles size={14} className="text-blue-400" />
+                    <h4 className="text-[10px] font-black text-blue-400 uppercase tracking-widest">Expert Refinement</h4>
+                  </div>
+                  <div className="flex gap-3">
+                    <input 
+                      type="text" 
+                      placeholder="e.g. 'D.D. Mayo was the CEO' or 'The back is signed'" 
+                      className="flex-grow bg-slate-900 border border-slate-800 rounded-xl px-4 py-2 text-xs text-white focus:outline-none focus:border-blue-500/50 focus:ring-1 focus:ring-blue-500/50 transition-all placeholder:text-slate-600"
+                      onChange={(e) => setRefinementNote(e.target.value)}
+                      value={refinementNote}
+                    />
+                    <button 
+                      onClick={() => {
+                        if(!refinementNote) return;
+                        toast.error('Refinement logic backend requires wiring to AI. Coming soon!');
+                        setRefinementNote('');
+                      }}
+                      className="px-6 py-2 bg-blue-600 hover:bg-blue-500 text-white rounded-xl text-[10px] font-black uppercase tracking-widest transition-luxury shadow-lg shadow-blue-500/20 whitespace-nowrap"
+                    >
+                      Recalculate
+                    </button>
+                  </div>
+                </motion.div>
+              )}
+            </AnimatePresence>
+
+            {/* Dealer Research Pathways (If Uncertain) */}
+            <AnimatePresence>
+              {isComplete && item.research_pathways && item.research_pathways.length > 0 && (
+                <motion.div 
+                  initial={{ y: 20, opacity: 0 }}
+                  animate={{ y: 0, opacity: 1 }}
+                  className="glass rounded-[2.5rem] p-8 border border-purple-500/20 bg-purple-500/5 space-y-4"
+                >
+                  <div className="flex items-center gap-3 text-purple-400 pb-2 border-b border-white/5">
+                    <Sparkles size={20} />
+                    <h3 className="text-sm font-black uppercase tracking-[0.1em]">Expert Research Pathways</h3>
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    {item.research_pathways.map((path, i) => (
+                      <div key={i} className="flex items-start gap-3 p-4 bg-slate-950/50 rounded-2xl border border-white/5">
+                        <div className="w-6 h-6 rounded-full bg-purple-500/20 text-purple-400 flex items-center justify-center text-[10px] font-black flex-shrink-0">
+                          {i + 1}
+                        </div>
+                        <p className="text-[11px] font-medium text-slate-300 leading-relaxed">{path}</p>
+                      </div>
+                    ))}
+                  </div>
+                </motion.div>
+              )}
+            </AnimatePresence>
+
             {/* Archival Research Container */}
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                 {/* Historical Synthesis */}
@@ -391,8 +589,24 @@ export default function ItemDetail() {
             >
                 <div className="p-8 space-y-6">
                    <div className="flex items-center justify-between">
-                      <h3 className="text-xs font-black text-slate-500 uppercase tracking-widest">Market Intelligence</h3>
-                      <DollarSign size={16} className="text-emerald-500" />
+                      <h3 className="text-xs font-black text-slate-500 uppercase tracking-widest">Research Decision</h3>
+                      <div className="flex gap-1">
+                        {(['buy', 'pass', 'research'] as const).map((d) => (
+                          <button
+                            key={d}
+                            onClick={() => updateDecision(d)}
+                            disabled={isUpdatingDecision}
+                            className={cn(
+                              "px-2 py-1 rounded-md text-[8px] font-black uppercase tracking-tighter transition-all",
+                              item.user_decision === d 
+                                ? (d === 'buy' ? "bg-emerald-500 text-white" : d === 'pass' ? "bg-red-500 text-white" : "bg-blue-500 text-white")
+                                : "bg-white/5 text-slate-500 hover:bg-white/10"
+                            )}
+                          >
+                            {d}
+                          </button>
+                        ))}
+                      </div>
                    </div>
                    
                    <div className="space-y-1">
@@ -402,15 +616,71 @@ export default function ItemDetail() {
                       </div>
                    </div>
 
-                   <button 
-                      onClick={handleDeepDive}
-                      disabled={isProcessing}
-                      className="w-full relative group/deep flex items-center justify-between py-4 px-6 bg-gradient-to-r from-purple-600 to-blue-600 text-white text-sm font-black rounded-2xl transition-all duration-300 shadow-xl shadow-purple-900/40 hover:shadow-purple-700/60 disabled:opacity-50 overflow-hidden"
-                   >
-                     <div className="absolute inset-0 bg-white/20 translate-y-full group-hover/deep:translate-y-0 transition-transform duration-300 ease-out" />
-                     <span className="relative z-10">DEEP DIVE ANALYSIS</span>
-                     <Sparkles size={18} className="relative z-10 text-purple-200 group-hover/deep:rotate-12 transition-transform" />
-                   </button>
+                   {item.dealer_gut_check && (
+                     <div className="p-4 bg-slate-950/50 rounded-2xl border border-white/5 space-y-2">
+                        <p className="text-[9px] font-black text-slate-500 uppercase tracking-widest">Dealer Assessment</p>
+                        <p className="text-[11px] font-medium text-slate-300 leading-relaxed italic">
+                          "{item.dealer_gut_check}"
+                        </p>
+                     </div>
+                   )}
+
+                   <div className="space-y-3">
+                     <div className="flex items-center justify-between text-[10px] font-black uppercase tracking-widest text-slate-500">
+                       <span>{progress.label}</span>
+                       <span>{progress.percent}%</span>
+                     </div>
+                     <div className="h-2 w-full rounded-full bg-slate-900 overflow-hidden border border-slate-800">
+                       <div
+                         className={cn(
+                           "h-full transition-all duration-500",
+                           isError ? "bg-red-500" : isComplete ? "bg-emerald-500" : "bg-blue-500"
+                         )}
+                         style={{ width: `${progress.percent}%` }}
+                       />
+                     </div>
+                   <div className={cn(
+                       "text-[10px] font-bold uppercase tracking-widest",
+                       isStalled ? "text-red-400" : "text-slate-500"
+                     )}>
+                       {isStalled
+                         ? `No update for ${formatDistanceToNow(new Date(lastUpdateIso), { addSuffix: true })}`
+                         : `Last update ${formatDistanceToNow(new Date(lastUpdateIso), { addSuffix: true })}`}
+                    </div>
+
+                    {isStalled && (
+                      <button
+                        onClick={handleResetStalled}
+                        className="w-full mt-2 py-2 bg-red-600/20 text-red-400 text-[10px] font-black uppercase tracking-widest rounded-xl border border-red-500/30 hover:bg-red-600/30 transition-luxury"
+                      >
+                        Reset Stalled Job
+                      </button>
+                    )}
+
+                    <div className="pt-2 space-y-2">
+                      {statusTimeline.map((step, idx) => {
+                        const isDone = idx < currentStep;
+                        const isActive = idx === currentStep && isProcessing;
+                        return (
+                          <div key={step.key} className="flex items-center gap-2 text-[10px] font-bold uppercase tracking-widest">
+                            <div className={cn(
+                              "w-2.5 h-2.5 rounded-full border",
+                              isDone ? "bg-emerald-500 border-emerald-400" :
+                              isActive ? "bg-blue-500 border-blue-400 animate-pulse" :
+                              "bg-slate-800 border-slate-700"
+                            )} />
+                            <span className={cn(
+                              isDone ? "text-emerald-400" :
+                              isActive ? "text-blue-400" :
+                              "text-slate-600"
+                            )}>
+                              {step.label}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                   </div>
 
                    <div className="h-[1px] w-full bg-white/5" />
 

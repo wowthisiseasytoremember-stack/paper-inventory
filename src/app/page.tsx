@@ -16,9 +16,11 @@ import {
   Tag,
   Sparkles,
   Filter,
-  Layers3
+  Layers3,
+  Trash2
 } from 'lucide-react';
 import { Toaster } from '@/components/ui/toaster';
+import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
 import { formatDistanceToNow } from 'date-fns';
 import Link from 'next/link';
@@ -29,6 +31,7 @@ interface Item {
     title?: string;
     status: string;
     createdAt: string;
+    statusUpdatedAt?: string;
     thumbnailPath?: string;
     valuation?: string;
     tags?: string; // JSON string
@@ -50,6 +53,7 @@ export default function Dashboard() {
   const [showUpload, setShowUpload] = useState(false);
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
   const [sortBy, setSortBy] = useState<SortOption>('newest');
+  const [nuking, setNuking] = useState(false);
 
   const fetchItems = useCallback(async () => {
     try {
@@ -63,6 +67,22 @@ export default function Dashboard() {
       setLoading(false);
     }
   }, [query]);
+
+  const handleNuke = async () => {
+    if (!confirm("NUKE ARCHIVE? This will permanently delete all scanned items and images.")) return;
+    
+    setNuking(true);
+    try {
+      const res = await fetch('/api/system/nuke', { method: 'POST' });
+      if (!res.ok) throw new Error("Nuke failed");
+      toast.success("Archive Purged", { description: "All research data has been erased." });
+      fetchItems();
+    } catch (err: any) {
+      toast.error("Critical Fault", { description: "Could not clear archive." });
+    } finally {
+      setNuking(false);
+    }
+  };
 
   useEffect(() => {
     fetchItems();
@@ -104,6 +124,16 @@ export default function Dashboard() {
             </div>
             
             <div className="flex items-center gap-2">
+                <button
+                  onClick={handleNuke}
+                  disabled={nuking}
+                  className="flex items-center gap-2 px-3 py-2 rounded-xl border border-red-900/50 bg-red-950/20 text-red-500 font-bold text-[10px] uppercase tracking-widest transition-luxury hover:bg-red-500 hover:text-white disabled:opacity-50"
+                  title="Wipe everything"
+                >
+                  {nuking ? <Loader2 size={14} className="animate-spin" /> : <Trash2 size={14} />}
+                  <span className="hidden sm:inline">Nuke</span>
+                </button>
+                
                 <button
                   onClick={() => setShowUpload(!showUpload)}
                   className={cn(

@@ -1,12 +1,13 @@
 "use client";
 
 import React, { useState, useRef } from 'react';
-import { Upload, FileText, CheckCircle, AlertCircle, X, Loader2 } from 'lucide-react';
+import { Upload, CheckCircle, AlertCircle, X, Loader2 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { cn } from '@/lib/utils';
 import { toast } from 'sonner';
 
 interface UploadFile {
+  localId: string;
   file: File;
   status: 'idle' | 'uploading' | 'success' | 'error';
   progress: number;
@@ -24,61 +25,44 @@ export function BulkUpload() {
     addFiles(Array.from(e.target.files));
   };
 
+  const removeFile = (index: number) => {
+    setFiles(prev => prev.filter((_, i) => i !== index));
+  };
+
+  const uploadFile = async (localId: string, file: File) => {
+    try {
+      const formData = new FormData();
+      formData.append('file', file);
+
+      const res = await fetch('/api/upload', {
+        method: 'POST',
+        body: formData,
+      });
+
+      if (!res.ok) throw new Error(await res.text());
+
+      const data = await res.json();
+      setFiles(prev => prev.map((item) => item.localId === localId ? { ...item, status: 'success', id: data.id } : item));
+    } catch (err: any) {
+      setFiles(prev => prev.map((item) => item.localId === localId ? { ...item, status: 'error', error: err.message } : item));
+    }
+  };
+
   const addFiles = (newFiles: File[]) => {
     const validFiles = newFiles.filter(f => f.type.startsWith('image/'));
     if (validFiles.length < newFiles.length) {
         toast.error("Invalid files ignored. Only image files are supported.");
     }
 
-    setFiles(prev => [
-      ...prev,
-      ...validFiles.map(file => ({
-        file,
-        status: 'idle' as const,
-        progress: 0
-      }))
-    ]);
-  };
+    const additions = validFiles.map(file => ({
+      localId: crypto.randomUUID(),
+      file,
+      status: 'uploading' as const,
+      progress: 0
+    }));
 
-  const removeFile = (index: number) => {
-    setFiles(prev => prev.filter((_, i) => i !== index));
-  };
-
-  const uploadFiles = async () => {
-    const idleFiles = files.filter(f => f.status === 'idle');
-    if (idleFiles.length === 0) return;
-
-    // Process sequentially or with p-limit if we had it, 
-    // but here we can just map them to separate upload calls.
-    const uploadFile = async (index: number) => {
-      const f = files[index];
-      setFiles(prev => prev.map((item, i) => i === index ? { ...item, status: 'uploading' } : item));
-
-      try {
-        const formData = new FormData();
-        formData.append('file', f.file);
-
-        const res = await fetch('/api/upload', {
-          method: 'POST',
-          body: formData,
-        });
-
-        if (!res.ok) throw new Error(await res.text());
-
-        const data = await res.json();
-        setFiles(prev => prev.map((item, i) => i === index ? { ...item, status: 'success', id: data.id } : item));
-      } catch (err: any) {
-        setFiles(prev => prev.map((item, i) => i === index ? { ...item, status: 'error', error: err.message } : item));
-      }
-    };
-
-    // Trigger all idle uploads
-    const idleIndices = files.map((f, i) => f.status === 'idle' ? i : -1).filter(i => i !== -1);
-    await Promise.all(idleIndices.map(uploadFile));
-
-    toast.success("Bulk upload complete", {
-        description: `Successfully queued ${files.filter(f => f.status === 'success').length} items.`,
-    });
+    setFiles(prev => [...prev, ...additions]);
+    additions.forEach((f) => uploadFile(f.localId, f.file));
   };
 
   return (
@@ -131,13 +115,9 @@ export function BulkUpload() {
                 <span className="text-[10px] font-black uppercase tracking-widest text-slate-500">
                     Queue ({files.length} items)
                 </span>
-                <button 
-                    onClick={uploadFiles}
-                    disabled={!files.some(f => f.status === 'idle')}
-                    className="px-4 py-1.5 rounded-full bg-blue-600 hover:bg-blue-500 disabled:opacity-50 disabled:cursor-not-allowed text-white text-[10px] font-black uppercase tracking-widest transition-luxury shadow-lg shadow-blue-500/20"
-                >
-                    Process All
-                </button>
+                <span className="text-[9px] font-black uppercase tracking-widest text-slate-600">
+                    Auto-processing
+                </span>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">

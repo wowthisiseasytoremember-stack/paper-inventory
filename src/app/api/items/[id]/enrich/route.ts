@@ -9,6 +9,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { ItemService } from '@/lib/db/items';
 import { enrichDeepDive } from '@/lib/ai/openai-manual';
+import { getAIConfig } from '@/lib/ai/config';
 import path from 'path';
 
 export async function POST(
@@ -50,7 +51,7 @@ export async function POST(
     console.log(`[Enrich API] Starting Deep Dive for Item: ${item.id}`);
 
     // 3. Execute Deep Dive (OpenAI GPT-4o)
-    const deepDiveResult = await enrichDeepDive(absoluteImagePath, baselineData);
+    const deepDiveResult = await enrichDeepDive(absoluteImagePath, baselineData, getAIConfig());
 
     // 4. Merge Results & Update Database
     // We append specific research tags and update core fields with the massive new markdown narratives

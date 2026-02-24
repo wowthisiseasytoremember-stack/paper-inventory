@@ -40,7 +40,8 @@ export async function POST(
           errorMessage = NULL, 
           processingLock = 0, 
           watchdogLockedAt = NULL,
-          retryCount = retryCount + 1
+          retryCount = retryCount + 1,
+          statusUpdatedAt = CURRENT_TIMESTAMP
       WHERE id = ?
     `).run(id);
 
